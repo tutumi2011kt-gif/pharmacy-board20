@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>薬局窓口ダッシュボード v6（Firestoreリアルタイム同期／診断トグル）</title>
+<style>
+  :root{--bg:#000;--fg:#fff;--accent:#4ade80;--error:#ef4444;--muted:#9ca3af;--card:#111827;--btn:#1f2937;--good:#22c55e}
+  *{box-sizing:border-box;font-family: ui-rounded, ui-sans-serif, system-ui, -apple-system,"Hiragino Kaku Gothic ProN","Meiryo","Segoe UI",Roboto,"Noto Sans JP",sans-serif}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);-webkit-tap-highlight-color:transparent}
+  .shell{display:grid;grid-template-rows:auto 1fr;height:100vh;max-width:1680px;margin:0 auto}
+  header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;flex-wrap:wrap}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .pill{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(255,255,255,.12);padding:4px 8px;border-radius:999px;background:var(--btn);font-size:12px;color:var(--muted)}
+  .ok{color:#10b981}.ng{color:#ef4444}
+  .layout{display:grid;grid-template-columns:300px 1fr;gap:10px;padding:6px 10px 10px}
+  @media (max-width:1100px){.layout{grid-template-columns:1fr}}
+  #sidebar{display:flex;flex-direction:column;gap:8px}
+  .card{background:var(--card);border-radius:14px;padding:10px;border:1px solid rgba(255,255,255,0.06)}
+  .card h2{font-size:13px;margin:0 0 6px 0;color:var(--muted)}
+  label{display:block;font-size:12px;margin:4px 0 2px 0;color:var(--muted)}
+  input[type="text"],input[type="number"],input[type="range"]{width:100%;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:transparent;color:var(--fg);font-size:16px;letter-spacing:.06em}
+  .btn{background:var(--btn);border:1px solid rgba(255,255,255,.12);color:var(--fg);padding:10px 14px;border-radius:12px;cursor:pointer;font-weight:700;font-size:14px;touch-action:manipulation}
+  .btn.primary{background:var(--accent);color:#000;border:none}
+  .btn.good{background:var(--good);color:#fff;border:none}
+  .btn[disabled]{opacity:.5;cursor:not-allowed}
+  .seg{display:flex;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.12)}
+  .seg button{flex:1;padding:10px 12px;background:transparent;border:none;color:var(--fg);cursor:pointer;font-size:14px;touch-action:manipulation}
+  .seg button.active{background:var(--btn);font-weight:700;outline:2px solid var(--accent)}
+  .hint{font-size:12px;color:#a7f3d0;margin-top:6px}
+  .error{color:var(--error);font-weight:700;font-size:12px;min-height:1.2em}
+  #center{display:flex;flex-direction:column;gap:16px;align-items:stretch;justify-content:flex-start;min-height:0}
+  .panel{padding:4px 8px}
+  .headline{font-size:20px;color:var(--muted);margin:0 0 4px 0;padding-left:6px}
+  .patient-row{display:grid;grid-template-columns:repeat(3,minmax(200px,1fr));gap:12px}
+  @media (max-width:1200px){.patient-row{grid-template-columns:repeat(2,minmax(200px,1fr))}}
+  @media (max-width:750px){.patient-row{grid-template-columns:1fr}}
+  .patient-card{position:relative;background:var(--card);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:10px 12px;min-height:120px;text-align:center;color:var(--fg)}
+  .delbtn{position:absolute;top:6px;right:6px;width:32px;height:32px;border-radius:999px;border:1px solid rgba(255,255,255,.15);background:var(--btn);color:var(--fg);font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .num{font-size:64px;font-weight:900;letter-spacing:.06em}
+  .injFlag{font-size:64px;font-weight:900;letter-spacing:.06em;line-height:1.05;display:block;margin:6px 0 2px}
+  #megaAlert{position:fixed;inset:0;z-index:9999;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .25s ease,visibility 0s linear .25s;background:conic-gradient(from 0deg,#ff004c,#ff7a00,#f7ff00,#00ff85,#00c2ff,#4b4bff,#b700ff,#ff004c);background-size:200% 200%;filter:saturate(1.25) brightness(1.05);mix-blend-mode:screen}
+  #megaAlert.is-on{opacity:.65;visibility:visible;transition:opacity .25s ease;animation:moveGrad 10s ease-in-out forwards}
+  @keyframes moveGrad{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+  @media (prefers-reduced-motion: reduce){#megaAlert.is-on{animation:none;opacity:.5}}
+  .room{display:flex;gap:8px;align-items:center}
+  .room input{width:140px}
+  /* 診断UI（debug=1 の時だけ表示） */
+  .diag{display:none}
+  .diag.on{display:flex;gap:6px;align-items:center}
+  .log{display:none;white-space:pre-wrap;background:#0b0b0b;border:1px dashed #333;border-radius:12px;padding:8px;max-height:140px;overflow:auto;font-size:12px;margin-top:8px}
+  .log.on{display:block}
+</style>
+</head>
+<body>
+  <div id="megaAlert" aria-hidden="true"></div>
+
+  <div class="shell">
+    <header>
+      <h1>薬局窓口ダッシュボード</h1>
+      <div class="row">
+        <span class="pill"><span id="today"></span></span>
+        <span class="pill"><span id="now"></span></span>
+
+        <!-- 診断UI（?debug=1 で有効） -->
+        <div id="diagBar" class="diag">
+          <span class="pill">room: <b id="roomShow">?</b></span>
+          <span class="pill" id="authStatus">auth: 未初期化</span>
+          <span class="pill" id="dbStatus">db: 未購読</span>
+        </div>
+
+        <div class="room" title="同じルーム名の端末同士が同期します">
+          <label class="pill">ルーム <input id="room" type="text" placeholder="main" /></label>
+          <button id="btnJoin" class="btn">参加</button>
+        </div>
+        <button id="btnUnlock" class="btn primary" type="button">音を有効化</button>
+        <label class="pill" style="gap:6px">音量
+          <input id="vol" type="range" min="0" max="100" step="5" style="width:140px;background:transparent;color:inherit;border:none;outline:none"/>
+        </label>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside id="sidebar">
+        <div class="card">
+          <h2>外来番号（急ぎ）</h2>
+          <label for="inNum">番号 1〜3桁（全角OK）</label>
+          <input id="inNum" type="text" inputmode="numeric" maxlength="6" placeholder="１２３ でもOK" />
+          <div class="row" style="margin-top:6px;">
+            <button id="btnNumConfirm" class="btn primary" type="button" disabled>追加</button>
+            <button id="btnNumClear" class="btn" type="button">全クリア</button>
+          </div>
+          <div id="errNum" class="error"></div>
+        </div>
+
+        <div class="card">
+          <h2>レナリドミド</h2>
+          <label for="inLenCount">残数（0〜10）</label>
+          <input id="inLenCount" type="text" inputmode="numeric" maxlength="2" placeholder="例: ４" />
+          <label for="inLenNum">外来番号 1〜3桁（全角OK）</label>
+          <input id="inLenNum" type="text" inputmode="numeric" maxlength="6" placeholder="—" />
+          <div class="row" style="margin-top:6px;">
+            <button id="btnLenConfirm" class="btn good" type="button" disabled>追加/更新</button>
+            <button id="btnLenClear" class="btn" type="button">全クリア</button>
+          </div>
+          <div id="errLen" class="error"></div>
+        </div>
+
+        <div class="card">
+          <h2>注射用水</h2>
+          <label>受け渡し</label>
+          <div class="seg" role="group" aria-label="受け渡し場所">
+            <button id="inInjUp" type="button">上で渡す</button>
+            <button id="inInjDown" type="button">下で渡す</button>
+          </div>
+          <label for="inInjNum">外来番号 1〜3桁（全角OK）</label>
+          <input id="inInjNum" type="text" inputmode="numeric" maxlength="6" placeholder="—" />
+          <div class="row" style="margin-top:6px;align-items:flex-end;">
+            <button id="inInjDone" class="btn" aria-pressed="false" type="button">調剤完了</button>
+            <span id="injLiveLabel" class="hint" aria-live="polite"></span>
+          </div>
+          <div class="row" style="margin-top:6px;">
+            <button id="btnInjConfirm" class="btn good" type="button" disabled>追加/更新</button>
+            <button id="btnInjClear" class="btn" type="button">全クリア</button>
+          </div>
+          <div id="errInj" class="error"></div>
+        </div>
+
+        <!-- 診断ログ（?debug=1 で表示） -->
+        <div class="card">
+          <h2>診断ログ</h2>
+          <div id="log" class="log"></div>
+        </div>
+      </aside>
+
+      <main id="center">
+        <section class="panel" id="panel-urgent">
+          <div class="headline">急ぎの外来番号</div>
+          <div id="rowUrgent" class="patient-row" aria-live="polite"></div>
+        </section>
+        <section class="panel" id="panel-len">
+          <div class="headline">レナリドミド</div>
+          <div id="rowLen" class="patient-row" aria-live="polite"></div>
+        </section>
+        <section class="panel" id="panel-inj">
+          <div class="headline">注射用水</div>
+          <div id="rowInj" class="patient-row" aria-live="polite"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+<!-- Firebase v10 ESM CDN -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+import { getFirestore, doc, onSnapshot, setDoc, serverTimestamp, getDoc } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+
+/* === firebaseConfig（必要なら差し替え）=== */
+const firebaseConfig = {
+  apiKey: "AIzaSyAwn8WhG2Uw8_TTVWX1z_0_CfrauwsVBcY",
+  authDomain: "pharmacy-dashboard2.firebaseapp.com",
+  projectId: "pharmacy-dashboard2",
+  storageBucket: "pharmacy-dashboard2.firebasestorage.app",
+  messagingSenderId: "301555141893",
+  appId: "1:301555141893:web:49233d5a136f5b0807bb6c",
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+/* ====== 診断ユーティリティ（?debug=1 で可視化） ====== */
+const DEBUG = new URL(location.href).searchParams.get("debug") === "1";
+const $ = (s)=>document.querySelector(s);
+const log = (m)=>{ if(!DEBUG) return; const el=$("#log"); el.textContent += (m + "\n"); el.scrollTop = el.scrollHeight; console.log("[diag]", m); };
+const setBadge = (id, text, ok)=>{ if(!DEBUG) return; const el = document.getElementById(id); if(!el) return; el.innerHTML = text; el.classList.toggle("ok", !!ok); el.classList.toggle("ng", ok===false); };
+if(DEBUG){ $("#diagBar")?.classList.add("on"); $("#log")?.classList.add("on"); }
+
+/* ====== ヘルパ ====== */
+function toAsciiDigits(s){ return String(s??"").replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)); }
+function keepDigits(s, max){ return toAsciiDigits(s).replace(/[^0-9]/g,"").slice(0, max); }
+function sanitizeInto(el, max, callback){ const v = keepDigits(el.value, max); if(el.value !== v){ el.value = v; } if(typeof callback === "function") callback(v); }
+
+const APP_CONFIG = { maxSlots:3, lenMax:10, autoPad:true };
+let STATE = { urgentNumbers:[], lenPatients:[], injPatients:[] };
+let tempPlace="", tempDone=null;
+
+/* ====== Audio（手動アンロック） ====== */
+let audioCtx=null, masterGain=null, comp=null, chimePlaying=false;
+function initAudio(){ try{
+  if(!audioCtx){
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new Ctx();
+    masterGain = audioCtx.createGain();
+    try{ masterGain.gain.value = (Number(localStorage.getItem("pb_vol")||100))/100; }catch{}
+    comp = audioCtx.createDynamicsCompressor();
+    comp.threshold.value=-24; comp.knee.value=30; comp.ratio.value=12; comp.attack.value=0.003; comp.release.value=0.250;
+    comp.connect(masterGain); masterGain.connect(audioCtx.destination);
+    $("#btnUnlock").style.display="none";
+  } else if(audioCtx.state==="suspended"){ audioCtx.resume(); }
+}catch(e){ log("Audio init failed: " + e.message); } }
+$("#btnUnlock").addEventListener("click", initAudio);
+document.addEventListener("pointerdown", function once(){ initAudio(); document.removeEventListener("pointerdown", once) }, {passive:true});
+function osc(freq,type){ const o=audioCtx.createOscillator(); o.type=type||"triangle"; o.frequency.value=freq; return o; }
+function makeEnvGain(t0,dur,peak){ const g=audioCtx.createGain(); g.gain.setValueAtTime(0.0001,t0); g.gain.exponentialRampToValueAtTime(peak||1.0,t0+0.01); g.gain.exponentialRampToValueAtTime(0.0001,t0+dur); return g; }
+function outNode(){ return comp||masterGain||audioCtx.destination; }
+function playSchoolChimeLong(){ if(!audioCtx) return; if(chimePlaying){ clearTimeout(playSchoolChimeLong.__t); playSchoolChimeLong.__t = setTimeout(()=>{ chimePlaying=false }, 10000); return; }
+  chimePlaying = true; let t = audioCtx.currentTime;
+  const seq=[{f:784,d:0.30,dl:0.00},{f:659,d:0.30,dl:0.32},{f:880,d:0.30,dl:0.64},{f:659,d:0.60,dl:0.96}];
+  const repeats=6;
+  for(let r=0;r<repeats;r++){ for(const s of seq){
+    const o=osc(s.f,"triangle"), g=makeEnvGain(t+s.dl,s.d,1.2);
+    const o2=osc(s.f*1.0035,"triangle"), g2=makeEnvGain(t+s.dl,s.d,0.8);
+    o.connect(g); g.connect(outNode()); o2.connect(g2); g2.connect(outNode());
+    o.start(t+s.dl); o.stop(t+s.dl+s.d); o2.start(t+s.dl); o2.stop(t+s.dl+s.d);
+  } t += 1.6; }
+  playSchoolChimeLong.__t = setTimeout(()=>{ chimePlaying=false }, 10000);
+}
+function triggerMegaAlert(){ const el=$("#megaAlert"); if(!el) return; el.classList.add("is-on"); clearTimeout(triggerMegaAlert.__t); triggerMegaAlert.__t=setTimeout(()=> el.classList.remove("is-on"), 10000); }
+function playNotify(kind){ try{ if(kind==="urgent:add" || kind==="len:update" || kind==="inj:update"){ initAudio(); playSchoolChimeLong(); triggerMegaAlert(); } }catch(e){ log("sound error: "+e.message); } }
+
+/* ====== DOM refs（重複なし） ====== */
+const inNum = $("#inNum");
+const btnNumConfirm = $("#btnNumConfirm");
+const btnNumClear = $("#btnNumClear");
+const errNum = $("#errNum");
+
+const inLenCount = $("#inLenCount");
+const inLenNum = $("#inLenNum");
+const btnLenConfirm = $("#btnLenConfirm");
+const btnLenClear = $("#btnLenClear");
+const errLen = $("#errLen");
+
+const inInjUp = $("#inInjUp");
+const inInjDown = $("#inInjDown");
+const inInjNum = $("#inInjNum");
+const inInjDone = $("#inInjDone");
+const btnInjConfirm = $("#btnInjConfirm");
+const btnInjClear = $("#btnInjClear");
+const errInj = $("#errInj");
+const injLiveLabel = $("#injLiveLabel");
+
+const vol = $("#vol");
+const roomInput = $("#room");
+const joinBtn = $("#btnJoin");
+const roomShow = $("#roomShow");
+
+/* ====== UI enable/disable ====== */
+function reevaluateUrgent(){ btnNumConfirm.disabled = (inNum.value.length===0); }
+function reevaluateLen(){ btnLenConfirm.disabled = !(inLenCount.value.length>0 && inLenNum.value.length>0); }
+function reevaluateInj(){
+  const hasNum=inInjNum.value.length>0;
+  const hasPlace=(tempPlace==="up"||tempPlace==="down");
+  const touchedDone=(tempDone!==null);
+  btnInjConfirm.disabled = !(hasNum||hasPlace||touchedDone);
+}
+["input","change","keyup","beforeinput","blur"].forEach(ev => {
+  inNum.addEventListener(ev, ()=>{ sanitizeInto(inNum, 3, ()=>reevaluateUrgent()); });
+  inLenCount.addEventListener(ev, ()=>{ sanitizeInto(inLenCount, 2, ()=>reevaluateLen()); });
+  inLenNum.addEventListener(ev, ()=>{ sanitizeInto(inLenNum, 3, ()=>reevaluateLen()); });
+  inInjNum.addEventListener(ev, ()=>{ sanitizeInto(inInjNum, 3, ()=>reevaluateInj()); });
+});
+
+/* ====== レンダリング ====== */
+function render(){
+  const rowU=$("#rowUrgent"), rowL=$("#rowLen"), rowI=$("#rowInj");
+  rowU.innerHTML=""; rowL.innerHTML=""; rowI.innerHTML="";
+  (STATE.urgentNumbers.length?STATE.urgentNumbers:["—"]).forEach((v,idx)=>{
+    const d=document.createElement("div"); d.className="patient-card";
+    d.innerHTML = v==="—" ? '<div class="num">—</div>' : `<button class="delbtn" title="削除">×</button><div class="num">${v}</div>`;
+    if(v!=="—"){ d.querySelector(".delbtn").onclick=()=>{ STATE.urgentNumbers = STATE.urgentNumbers.filter((_,i)=>i!==idx); render(); pushState("urgent:add"); }; }
+    rowU.appendChild(d);
+  });
+  (STATE.lenPatients.length?STATE.lenPatients:[null]).forEach((p)=>{
+    const d=document.createElement("div"); d.className="patient-card";
+    if(!p){ d.innerHTML='<div class="num">—</div>'; }
+    else{
+      d.innerHTML=`<button class="delbtn" title="削除">×</button>
+                   <div class="num">残：${p.count}</div>
+                   <div class="num" style="font-size:40px">外来 ${p.number}</div>`;
+      d.querySelector(".delbtn").onclick=()=>{ STATE.lenPatients = STATE.lenPatients.filter(x=>x.number!==p.number); render(); pushState("len:update"); };
+    }
+    rowL.appendChild(d);
+  });
+  (STATE.injPatients.length?STATE.injPatients:[null]).forEach((p)=>{
+    const d=document.createElement("div"); d.className="patient-card";
+    if(!p){ d.innerHTML='<div class="num">—</div>'; }
+    else{
+      const label = p.completed ? "調剤完了" : (p.place==="up"?"上で渡す": p.place==="down"?"下で渡す": "");
+      d.innerHTML=`<button class="delbtn" title="削除">×</button>
+                   ${label ? `<div class="injFlag">${label}</div>` : ""}
+                   <div class="num" style="font-size:40px">外来 ${p.number}</div>`;
+      d.querySelector(".delbtn").onclick=()=>{ STATE.injPatients = STATE.injPatients.filter(x=>x.number!==p.number); render(); pushState("inj:update"); };
+    }
+    rowI.appendChild(d);
+  });
+}
+
+function updateInjLiveLabel(){
+  if(tempDone===true){ injLiveLabel.textContent = "調剤完了"; }
+  else if(tempPlace==="up"){ injLiveLabel.textContent = "上で渡す"; }
+  else if(tempPlace==="down"){ injLiveLabel.textContent = "下で渡す"; }
+  else{ injLiveLabel.textContent = ""; }
+}
+
+/* ====== Firestore 同期 ====== */
+let currentUser = null;
+let unsub = null;
+let isApplyingRemote = false;
+let roomName = new URL(location.href).searchParams.get("room") || "main";
+roomInput.value = roomName; if(DEBUG) roomShow.textContent = roomName;
+
+function roomDocRef(){ return doc(db, "rooms", roomName); }
+async function ensureRoomDoc(){
+  const ref = roomDocRef();
+  const snap = await getDoc(ref);
+  if(!snap.exists()){
+    await setDoc(ref, {
+      state: { urgentNumbers:[], lenPatients:[], injPatients:[] },
+      updatedAt: serverTimestamp(),
+      by: "bootstrap"
+    });
+    log("ensureRoomDoc: 新規作成 " + roomName);
+  }else{
+    log("ensureRoomDoc: 既存を使用 " + roomName);
+  }
+}
+function startListen(){
+  if(unsub){ unsub(); unsub=null; }
+  setBadge("dbStatus", "db: 購読中…", true);
+  unsub = onSnapshot(roomDocRef(), (snap)=>{
+    if(!snap.exists()) { log("listen: doc 不存在"); return; }
+    const data = snap.data();
+    const incoming = data.state || {};
+    const lastKind = data.lastKind;
+    const who = data.by;
+    isApplyingRemote = true;
+    try{
+      STATE = {
+        urgentNumbers: incoming.urgentNumbers || [],
+        lenPatients: incoming.lenPatients || [],
+        injPatients: incoming.injPatients || []
+      };
+      render();
+    }finally{ isApplyingRemote = false; }
+    if(currentUser && who && who !== currentUser.uid && lastKind){
+      playNotify(lastKind);
+    }
+    setBadge("dbStatus", "db: リアルタイムOK", true);
+  }, (err)=>{
+    setBadge("dbStatus", "db: " + err.code, false);
+    log("listen error: " + err.code + " / " + err.message);
+  });
+}
+async function pushState(kind){
+  if(isApplyingRemote) return;
+  try{
+    await setDoc(roomDocRef(), {
+      state: STATE,
+      updatedAt: serverTimestamp(),
+      by: currentUser?.uid || "unknown",
+      lastKind: kind || null
+    }, { merge:true });
+    setBadge("dbStatus", "db: 書き込みOK", true);
+    log("write ok: " + kind);
+  }catch(e){
+    setBadge("dbStatus", "db: " + (e.code||"write-error"), false);
+    log("write error: " + (e.code||e.name) + " / " + e.message);
+  }
+}
+
+/* 参加（ルーム切替） */
+joinBtn.addEventListener('click', async () => {
+  const next = (roomInput.value || 'main').trim();
+  if (!next || next === roomName) return;
+  roomName = next;
+  if (DEBUG) roomShow.textContent = roomName;
+  if (unsub) { unsub(); unsub = null; }
+  await ensureRoomDoc();
+  startListen();
+  const url = new URL(location.href);
+  url.searchParams.set('room', roomName);
+  history.replaceState(null, '', url.toString());
+  log("switch room -> " + roomName);
+});
+
+/* 注射用水：一時フラグ操作 */
+inInjUp.addEventListener("click", ()=>{ tempPlace="up"; inInjUp.classList.add("active"); inInjDown.classList.remove("active"); updateInjLiveLabel(); reevaluateInj(); });
+inInjDown.addEventListener("click", ()=>{ tempPlace="down"; inInjDown.classList.add("active"); inInjUp.classList.remove("active"); updateInjLiveLabel(); reevaluateInj(); });
+inInjDone.addEventListener("click", ()=>{
+  tempDone = !(tempDone===true);
+  inInjDone.classList.toggle("active", !!tempDone);
+  inInjDone.setAttribute("aria-pressed", String(!!tempDone));
+  updateInjLiveLabel();
+  reevaluateInj();
+});
+
+/* 主要操作（エラーでもUIは即時更新、その後Firestoreへ） */
+function criticalConfirm(kind, fn){
+  try{
+    const ok = fn();
+    if(ok!==false){ playNotify(kind); pushState(kind); }
+  }catch(e){ log("criticalConfirm error: " + e.message); }
+}
+btnNumConfirm.addEventListener("click", ()=> criticalConfirm("urgent:add", ()=>{
+  const v = keepDigits(inNum.value, 3);
+  if(!v){ errNum.textContent="1〜3桁の数字を入力してください。"; return false; }
+  errNum.textContent="";
+  const norm = APP_CONFIG.autoPad ? v.padStart(3,"0") : v;
+  const arr = STATE.urgentNumbers.slice(); arr.push(norm); while(arr.length>APP_CONFIG.maxSlots) arr.shift();
+  STATE.urgentNumbers = arr; render();
+  inNum.value=""; reevaluateUrgent();
+  return true;
+}));
+btnNumClear.addEventListener("click", ()=>{ STATE.urgentNumbers=[]; render(); pushState("urgent:add"); });
+btnLenConfirm.addEventListener("click", ()=> criticalConfirm("len:update", ()=>{
+  const c = keepDigits(inLenCount.value, 2);
+  const n = keepDigits(inLenNum.value, 3);
+  if(c==="" || n===""){ errLen.textContent="残数と外来番号を入力してください。"; return false; }
+  const cNum = Number(c);
+  if(!(cNum>=0 && cNum<=APP_CONFIG.lenMax)){ errLen.textContent=`残数は0〜${APP_CONFIG.lenMax}で入力`; return false; }
+  errLen.textContent="";
+  const norm = APP_CONFIG.autoPad ? n.padStart(3,"0") : n;
+  const arr = STATE.lenPatients.slice();
+  const i = arr.findIndex(x=>x.number===norm);
+  if(i>=0) arr[i]={count:String(cNum), number:norm}; else { arr.push({count:String(cNum), number:norm}); while(arr.length>APP_CONFIG.maxSlots) arr.shift(); }
+  STATE.lenPatients = arr; render();
+  inLenCount.value=""; inLenNum.value=""; reevaluateLen();
+  return true;
+}));
+btnLenClear.addEventListener("click", ()=>{ STATE.lenPatients=[]; render(); pushState("len:update"); });
+btnInjConfirm.addEventListener("click", ()=> criticalConfirm("inj:update", ()=>{
+  const n = keepDigits(inInjNum.value, 3);
+  if(!n){ errInj.textContent="外来番号を入力してください。"; return false; }
+  errInj.textContent="";
+  const norm = APP_CONFIG.autoPad ? n.padStart(3,"0") : n;
+  const arr = STATE.injPatients.slice();
+  const i = arr.findIndex(x=>x.number===norm);
+  const prev = (i>=0)?arr[i]:{place:null, completed:false};
+  const next = { number:norm, place:(tempPlace==="up"||tempPlace==="down")?tempPlace:(prev.place??null), completed:(tempDone!==null)?!!tempDone:!!prev.completed };
+  if(i>=0) arr[i]=next; else { arr.push(next); while(arr.length>APP_CONFIG.maxSlots) arr.shift(); }
+  STATE.injPatients = arr; render();
+  return true;
+}));
+btnInjClear.addEventListener("click", ()=>{
+  STATE.injPatients=[]; render(); pushState("inj:update");
+  tempPlace=""; tempDone=null;
+  inInjUp.classList.remove("active"); inInjDown.classList.remove("active");
+  inInjDone.classList.remove("active"); inInjDone.setAttribute("aria-pressed","false");
+  inInjNum.value="";
+  updateInjLiveLabel(); reevaluateInj();
+});
+
+/* 音量永続化（iOS等で例外出ても握りつぶす） */
+try{
+  const initVol = Number(localStorage.getItem("pb_vol")||100);
+  vol.value = initVol;
+}catch{}
+vol.addEventListener("input", (e)=>{
+  const v = Number(e.target.value||100);
+  try{ localStorage.setItem("pb_vol", String(v)); if(masterGain) masterGain.gain.value = v/100; }catch{}
+});
+
+/* ⏰ 時計（.zfill 不使用） */
+function updateClock(){
+  const dt = new Date();
+  const p2 = n => String(n).padStart(2,'0');
+  $("#today").textContent = `${dt.getFullYear()}/${p2(dt.getMonth()+1)}/${p2(dt.getDate())}`;
+  $("#now").textContent   = `${p2(dt.getHours())}:${p2(dt.getMinutes())}`;
+}
+updateClock(); setInterval(updateClock,60000);
+
+/* ====== 起動シーケンス ====== */
+function updateRoomShow(){ if(DEBUG) roomShow.textContent = roomName; }
+updateRoomShow();
+render(); reevaluateUrgent(); reevaluateLen(); reevaluateInj(); updateInjLiveLabel();
+
+signInAnonymously(auth).then(()=>{ log("auth: signInAnonymously 起動"); })
+.catch((e)=>{ setBadge("authStatus", "auth: " + (e.code||"error"), false); log("auth error: " + (e.code||e.name) + " / " + e.message); });
+
+onAuthStateChanged(auth, async (user)=>{
+  if(user){
+    currentUser = user;
+    const short = user.uid.slice(0,6);
+    setBadge("authStatus", "auth: anon " + short, true);
+    log("auth: onAuthStateChanged -> " + user.uid);
+    await ensureRoomDoc();
+    startListen();
+  }else{
+    setBadge("authStatus", "auth: 未ログイン", false);
+    log("auth: user null");
+  }
+});
+</script>
+</body>
+</html>
